@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+
+usage() {
+    printf '%s\n' 'Run from the PEAR document root.' \
+        '  bash integrity [tarball-directory]' \
+        '  bash integrity --cross-check'
+}
+
+case ${1:-} in
+    --help|-h) usage; exit 0 ;;
+    --cross-check)
+        if [[ $# -ne 1 ]]; then usage >&2; exit 2; fi
+        curl --fail --silent --show-error --location --proto '=https' \
+            https://pear.php.net/SHA256SUMS | diff -u -- - SHA256SUMS
+        exit
+        ;;
+esac
+
+if [[ $# -gt 1 ]]; then usage >&2; exit 2; fi
+
+if command -v sha256sum >/dev/null; then
+    checksum=(sha256sum)
+else
+    checksum=(shasum -a 256)
+fi
+
+# Use the same schema paths as the current archive.
+schemas=(
+    dtd/channel-1.0.xsd
+    dtd/package-1.0
+    dtd/package-2.0.xsd
+    dtd/rest.allcategories.xsd
+    dtd/rest.allmaintainers.xsd
+    dtd/rest.allpackages.xsd
+    dtd/rest.allreleases.xsd
+    dtd/rest.allreleases2.xsd
+    dtd/rest.category.xsd
+    dtd/rest.categorypackageinfo.xsd
+    dtd/rest.categorypackages.xsd
+    dtd/rest.package.xsd
+    dtd/rest.packagemaintainers.xsd
+    dtd/rest.packagemaintainers2.xsd
+    dtd/rest.release.xsd
+    dtd/tasks-1.0.xsd
+)
+
+package_checksums() (
+    cd -- "${1:-get}"
+    shopt -s nullglob
+    tarballs=(*.tgz)
+    if [[ ${#tarballs[@]} -eq 0 ]]; then
+        printf 'No package tarballs in %s\n' "$PWD" >&2
+        exit 2
+    fi
+    # Use public get/ paths even when the tarballs are stored elsewhere.
+    printf '%s\0' "${tarballs[@]}" | xargs -0 "${checksum[@]}" -- | sed 's/  /  get\//'
+)
+
+{
+    package_checksums "${1:-get}" || exit 2
+    "${checksum[@]}" -- channel.xml go-pear go-pear.phar install-pear-nozlib.phar "${schemas[@]}" || exit 2
+    find -L rest -type f \( -name '*.xml' -o -name '*.txt' \) -print0 | xargs -0 "${checksum[@]}" -- || exit 2
+} | sort -k2
